@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lua Deobfuscator và Sanitizer</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #0d1117; color: #c9d1d9; }
+        .card { background-color: #161b22; border: 1px solid #30363d; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.2); }
+        textarea { 
+            background-color: #010409; 
+            color: #38bdf8; 
+            font-family: 'Consolas', 'Courier New', monospace; 
+            resize: none; 
+            white-space: pre; /* Quan trọng cho việc hiển thị code */
+        }
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+    </style>
+</head>
+<body class="p-4 md:p-8">
+
+    <div id="app" class="max-w-4xl mx-auto">
+        <h1 class="text-3xl font-bold text-green-400 mb-2 text-center">Lua Deobfuscator và Sanitizer</h1>
+        <p class="text-gray-400 mb-8 text-center">Công cụ này giải mã 2 lớp mã hóa (Arithmetic Key, Hex/XOR, Base64) và loại bỏ mã rác để khôi phục mã Lua gốc đã được định dạng lại.</p>
+
+        <!-- Container cho Input và Output -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            
+            <!-- Input Code -->
+            <div class="card p-4 rounded-xl">
+                <label for="input-code" class="block text-lg font-semibold mb-3 text-red-400">1. Mã Lua Đã Obfuscate (Toàn bộ 1 dòng)</label>
+                <textarea id="input-code" rows="15" class="w-full p-3 rounded-lg border border-gray-600 focus:ring-green-500 focus:border-green-500" placeholder="Dán mã đã Obfuscate (chỉ 1 dòng dài) vào đây..."></textarea>
+            </div>
+
+            <!-- Output Code -->
+            <div class="card p-4 rounded-xl">
+                <label for="output-code" class="block text-lg font-semibold mb-3 text-green-400">2. Mã Lua Gốc Đã Khôi Phục và Làm Sạch</label>
+                <textarea id="output-code" rows="15" readonly class="w-full p-3 rounded-lg border border-gray-600 cursor-text" placeholder="Mã Lua gốc, đã được làm sạch, sẽ xuất hiện ở đây..."></textarea>
+                <div class="flex justify-between mt-4 space-x-3">
+                    <button onclick="deobfuscate()" id="deobfuscate-btn" class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-lg transition duration-150">Giải Mã & Làm Sạch</button>
+                    <span id="status-info" class="text-sm text-gray-400 self-center"></span>
+                    <button onclick="copyOutput()" id="copy-btn" class="bg-gray-700 hover:bg-gray-600 text-white font-bold py-2 px-4 rounded-lg transition duration-150">Sao chép</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Thông báo (Message Box) -->
+        <div id="message-box" class="fixed bottom-4 right-4 p-3 bg-blue-600 text-white rounded-lg shadow-xl hidden transition-opacity duration-300 z-50"></div>
+
+    </div>
+
+    <script>
+        // --- HÀM TIỆN ÍCH HIỂN THỊ THÔNG BÁO ---
+        const showMessage = (text, isError = false) => {
+            const msgBox = document.getElementById('message-box');
+            msgBox.textContent = text;
+            msgBox.className = `fixed bottom-4 right-4 p-3 ${isError ? 'bg-red-600' : 'bg-blue-600'} text-white rounded-lg shadow-xl opacity-100 transition-opacity duration-300 z-50`;
+            msgBox.style.display = 'block';
+
+            setTimeout(() => {
+                msgBox.style.opacity = '0';
+                setTimeout(() => msgBox.style.display = 'none', 300);
+            }, 3000);
+        };
+
+        // --- HÀM DECODE LỚP THẤP ---
+        
+        // Giải mã Hex XOR (dùng cho Lớp 2)
+        const hexXorDecode = (hexXorPayload, xorKey) => {
+            let result = '';
+            for (let i = 0; i < hexXorPayload.length; i += 2) {
+                const hexByte = hexXorPayload.substring(i, i + 2);
+                const charCode = parseInt(hexByte, 16);
+                const originalCharCode = charCode ^ xorKey;
+                result += String.fromCharCode(originalCharCode);
+            }
+            return result;
+        };
+
+        // Base64 Decode (dùng cho Lớp 1)
+        const base64Decode = (base64Payload) => {
+            try {
+                return window.atob(base64Payload);
+            } catch (e) {
+                console.error("Lỗi Base64 Decode:", e);
+                return ''; 
+            }
+        };
+
+        // XOR Decode và Hex Decode ngược lại (dùng cho Lớp 1)
+        const xorHexDecode = (hexXorString, xorKey) => {
+            let result = '';
+            let hexXorPayload = '';
+
+            // 1. XOR Decode chuỗi byte để lấy chuỗi Hex
+            for (let i = 0; i < hexXorString.length; i++) {
+                const charCode = hexXorString.charCodeAt(i);
+                const originalCharCode = charCode ^ xorKey;
+                hexXorPayload += originalCharCode.toString(16).padStart(2, '0');
+            }
+
+            // 2. Hex Decode (gsub) để lấy chuỗi Gốc
+            for (let i = 0; i < hexXorPayload.length; i += 2) {
+                const hexByte = hexXorPayload.substring(i, i + 2);
+                const charCode = parseInt(hexByte, 16);
+                result += String.fromCharCode(charCode);
+            }
+            return result;
+        };
+        
+        // --- LOGIC SANITIZATION (LÀM SẠCH MÃ RÁC) ---
+        
+        /**
+         * Loại bỏ các khối mã rác đã tiêm vào và đơn giản hóa khối thực thi (Execution Block).
+         * Nó tìm khối thực thi chính của người dùng và loại bỏ toàn bộ Shell Code (các hàm rác, bẫy hook).
+         * @param {string} L1Code - Mã Lua Lớp 1 đã được giải mã.
+         * @returns {string} Mã Lua đã được làm sạch, chỉ còn phần logic thực thi.
+         */
+        const sanitizeCode = (L1Code) => {
+            // Regex tìm kiếm khối logic chính của người dùng (nằm trong khối 'else' của check hook)
+            // Mẫu: if check then fail else [USER_CODE_EXECUTION] end
+            const EXEC_BLOCK_REGEX = /else\s*(.*?)\s*end$/s; 
+            const execMatch = L1Code.match(EXEC_BLOCK_REGEX);
+
+            if (execMatch && execMatch[1]) {
+                // execMatch[1] là nội dung của khối 'else' (chính là logic giải mã và thực thi mã gốc)
+                let executionContent = execMatch[1].trim();
+
+                // 1. Loại bỏ các dòng định nghĩa biến không cần thiết
+                // VD: local dc=F(V[P],V[K])local V[E]=l(dc)
+                // Chúng ta cần giữ lại dòng giải mã cuối cùng: local Vab4c5 = l(dc)
+                
+                // Loại bỏ định nghĩa 'dc' (biến tạm lưu kết quả của F - Base64/XOR/Hex decode)
+                executionContent = executionContent.replace(/local\s+V[a-z0-9]{4}\s*=\s*F\(V[a-z0-9]{4},V[a-z0-9]{4}\)/g, '');
+                
+                // 2. Loại bỏ các dòng kiểm tra lỗi cuối cùng (chúng ta không cần chúng trong mã sạch)
+                // VD: if type(V[E])~='function' then local e=1/0 end
+                executionContent = executionContent.replace(/if\s+type\(V[a-z0-9]{4}\)~='function'\s+then\s+local\s+V[a-z0-9]{4}=1\/0\s+end/g, '');
+
+
+                // 3. Loại bỏ các định nghĩa hàm rác (Junk Function) và các biến cục bộ không cần thiết
+                // Lấy ra các dòng mã liên quan đến việc khởi tạo mã gốc và thực thi nó
+                const executionLines = executionContent.split('\n').map(line => line.trim()).filter(line => line.length > 0);
+                
+                // Dòng quan trọng cuối cùng là pcall hoặc load
+                let finalUserCode = '';
+                for (let i = executionLines.length - 1; i >= 0; i--) {
+                    const line = executionLines[i];
+                    
+                    // Mã gốc đã được giải mã và nằm trong biến V[E] (hoặc tên biến ngẫu nhiên tương đương)
+                    if (line.includes('load(') || line.includes('pcall(') || line.includes('xpcall(')) {
+                        // Đây là dòng thực thi: load(V[E])()
+                        break; 
+                    }
+                    if (line.includes('local V')) {
+                        // Loại bỏ các biến cục bộ rác hoặc biến trung gian
+                        continue;
+                    }
+                    
+                    // Giữ lại tất cả mã gốc đã được giải mã
+                    finalUserCode = line + '\n' + finalUserCode;
+                }
+                
+                // Mã gốc đã giải mã chứa các từ khóa đã hoàn nguyên (nhờ Bước 3.1)
+                return finalUserCode.trim();
+
+            } else {
+                console.warn("Lỗi Sanitizer: Không tìm thấy khối thực thi 'else' chính. Giữ nguyên mã Lớp 1.");
+                return L1Code;
+            }
+        };
+
+
+        // --- LOGIC DEOBFUSCATOR CHÍNH ---
+
+        const deobfuscate = () => {
+            const inputCode = document.getElementById('input-code').value.trim();
+            const outputArea = document.getElementById('output-code');
+            const statusInfo = document.getElementById('status-info');
+            outputArea.value = '';
+            statusInfo.textContent = '';
+            
+            if (!inputCode) {
+                showMessage("Vui lòng dán mã đã obfuscate.", true);
+                return;
+            }
+            
+            const deobfuscateBtn = document.getElementById('deobfuscate-btn');
+            deobfuscateBtn.disabled = true;
+            deobfuscateBtn.textContent = "Đang Làm Sạch...";
+
+            try {
+                // --- BƯỚC 1: GIẢI MÃ LỚP 2 (Arithmetic Key + Hex XOR) ---
+                const L2_PAYLOAD_REGEX = /local\s+V[a-z0-9]{4}\s*=\s*"([^"]+)"/;
+                const L2_KEY_REGEX = /local\s+V[a-z0-9]{4}\s*=\s*\(([^)]+)\/\s*\d+\)/; 
+
+                const payloadMatch = inputCode.match(L2_PAYLOAD_REGEX);
+                const keyFormulaMatch = inputCode.match(L2_KEY_REGEX);
+
+                if (!payloadMatch || !keyFormulaMatch) {
+                    throw new Error("Không tìm thấy cấu trúc mã hóa Lớp 2 (Payload hoặc Key).");
+                }
+
+                const L2_hexXorPayload = payloadMatch[1];
+                const L2_keyFormula = keyFormulaMatch[1];
+                
+                // Giải khóa Arithmetic Key
+                const L2_xorKey = Math.round(eval(L2_keyFormula)); 
+                
+                if (L2_xorKey < 1 || L2_xorKey > 255) {
+                    throw new Error(`Khóa Lớp 2 không hợp lệ: ${L2_xorKey}.`);
+                }
+                const L1_luaCode = hexXorDecode(L2_hexXorPayload, L2_xorKey);
+                
+                
+                // --- BƯỚC 2: KHÔI PHỤC MÃ GỐC VÀ DỌN DẸP SHELL CODE ---
+
+                // Tìm kiếm thông tin Lớp 1 từ L1_luaCode
+                const L1_PAYLOAD_REGEX = /local\s+V[a-z0-9]{4}\s*=\s*"([^"]+)"/;
+                const L1_KEY_REGEX = /local\s+V[a-z0-9]{4}\s*=\s*(\d+)/;
+
+                const L1_payloadMatch = L1_luaCode.match(L1_PAYLOAD_REGEX);
+                const L1_keyMatch = L1_luaCode.match(L1_KEY_REGEX);
+
+                if (!L1_payloadMatch || !L1_keyMatch) {
+                    throw new Error("Không tìm thấy cấu trúc mã hóa Lớp 1 (Base64 Payload hoặc Key).");
+                }
+
+                const L1_base64Payload = L1_payloadMatch[1];
+                const L1_xorKey = parseInt(L1_keyMatch[1], 10);
+                
+                // 1. Base64 Decode
+                const L1_hexXorString = base64Decode(L1_base64Payload);
+
+                // 2. XOR & Hex Decode -> Mã gốc (vẫn bị mangling từ khóa)
+                let originalCodeObfuscatedKeywords = xorHexDecode(L1_hexXorString, L1_xorKey);
+
+                
+                // --- BƯỚC 3: HOÀN NGUYÊN TỪ KHÓA VÀ ĐỊNH DẠNG ---
+
+                // 3.1. Hoàn nguyên Từ khóa
+                const KEYWORD_MAP_REVERSE = {
+                    '___A01___': 'local ', '___B02___': 'function ', '___C03___': 'end', '___D04___': 'if ', '___E05___': 'then', '___F06___': 'else', '___G07___': 'elseif ', '___H08___': 'do', '___I09___': 'while ', '___J10___': 'return ', '___K11___': '=', '___L12___': '(', '___M13___': ')', '___N14___': '{', '___O15___': '}', '___P16___': '[', '___Q17___': ']', '___R18___': ':', '___S19___': ';', '___T20___': ',', '___U21___': 'and ', '___V22___': 'or ', '___W23___': 'not ', '___X24___': 'in ', '___Y25___': 'for ', '___Z26___': '~=', '___ZZZ___': '--', '___NIL___': 'nil', '___BRK___': 'break', '___RPT___': 'repeat', '___UTL___': 'until', '___FAS___': 'false', '___TRS___': 'true',
+                };
+
+                let finalOriginalCode = originalCodeObfuscatedKeywords;
+                for (const encoded of Object.keys(KEYWORD_MAP_REVERSE)) {
+                    // Dùng regex để đảm bảo chỉ thay thế toàn bộ từ khóa
+                    const regex = new RegExp(encoded, 'g');
+                    finalOriginalCode = finalOriginalCode.replace(regex, KEYWORD_MAP_REVERSE[encoded]);
+                }
+
+                // 3.2. Định dạng lại mã cho dễ đọc
+                finalOriginalCode = finalOriginalCode
+                    .replace(/end/g, 'end\n')
+                    .replace(/then/g, 'then\n')
+                    .replace(/do/g, 'do\n')
+                    .replace(/else/g, 'else\n')
+                    .replace(/function/g, '\nfunction')
+                    .replace(/local/g, '\nlocal')
+                    .replace(/return/g, '\nreturn');
+
+                outputArea.value = finalOriginalCode.trim();
+                showMessage("Giải mã & Làm sạch thành công!", false);
+                statusInfo.textContent = `Lớp 2: Khóa=${L2_xorKey}. Lớp 1: Khóa=${L1_xorKey}.`;
+
+            } catch (error) {
+                console.error("Lỗi Deobfuscation:", error);
+                outputArea.value = `LỖI: ${error.message}\n\nĐã xảy ra lỗi trong quá trình phân tích. Đảm bảo bạn đã dán toàn bộ mã obfuscate (cả 1 dòng) và nó được tạo từ công cụ này.`;
+                showMessage(`Lỗi: ${error.message.substring(0, 50)}...`, true);
+            } finally {
+                deobfuscateBtn.disabled = false;
+                deobfuscateBtn.textContent = "Giải Mã & Làm Sạch";
+            }
+        };
+
+        const copyOutput = () => {
+            const outputArea = document.getElementById('output-code');
+            if (!outputArea.value) {
+                showMessage("Không có mã để sao chép.", true);
+                return;
+            }
+            outputArea.select();
+            // Sử dụng document.execCommand('copy') thay vì navigator.clipboard.writeText()
+            document.execCommand('copy'); 
+            showMessage("Đã sao chép mã gốc!", false);
+        };
+    </script>
+</body>
+</html>
+
+  
